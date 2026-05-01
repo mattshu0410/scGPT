@@ -22,6 +22,7 @@ from .model import (
 from ..utils import map_raw_id_to_vocab_id
 from .. import logger
 from .flash_attn_compat import flash_attn_available
+from .gene_priors import GenePriorEncoder
 
 
 class TransformerGenerator(nn.Module):
@@ -51,6 +52,7 @@ class TransformerGenerator(nn.Module):
         use_fast_transformer: bool = False,
         fast_transformer_backend: str = "flash",
         pre_norm: bool = False,
+        gene_prior: Optional[GenePriorEncoder] = None,
     ):
         super().__init__()
         self.model_type = "Transformer"
@@ -78,6 +80,9 @@ class TransformerGenerator(nn.Module):
         self.encoder = GeneEncoder(ntoken, d_model, padding_idx=vocab[pad_token])
         self.value_encoder = ContinuousValueEncoder(d_model, dropout)
         self.pert_encoder = nn.Embedding(3, d_model, padding_idx=pert_pad_id)
+        # Optional additive per-gene prior (e.g. ESM2 protein embeddings).
+        # When None, model behaviour matches upstream scGPT exactly.
+        self.gene_prior = gene_prior
 
         # print("Using simple batchnorm instead of domain specific batchnorm")
         # self.bn = nn.BatchNorm1d(d_model, eps=6.1e-5)
@@ -131,7 +136,10 @@ class TransformerGenerator(nn.Module):
         input_pert_flags,
         src_key_padding_mask: Tensor,
     ) -> Tensor:
+        gene_ids = src
         src = self.encoder(src)  # (batch, seq_len, embsize)
+        if self.gene_prior is not None:
+            src = src + self.gene_prior(gene_ids)
         self.cur_gene_token_embs = src
         values = self.value_encoder(values)  # (batch, seq_len, embsize)
         perts = self.pert_encoder(input_pert_flags)  # (batch, seq_len, embsize)
